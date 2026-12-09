@@ -32,7 +32,7 @@ struct BarangNode {
     string idBarang;
     string namaBarang;
     int stok;
-    float harga;
+    double harga;
     addrBarang left;
     addrBarang right;
 };
