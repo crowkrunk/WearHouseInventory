@@ -27,23 +27,26 @@ struct BarangNode {
     addrBarang right;
 };
 
+// Add targetBarang pointer to OrderNode
 struct OrderNode {
     string idOrder;
     string namaPemesan;
-    string idBarang;
+    addrBarang targetBarang;
     int jumlah;
     addrOrder next;
 };
 
+// Add targetBarang pointer to PriorityNode
 struct PriorityNode {
     string idOrder;
     string namaPemesan;
-    string idBarang;
+    addrBarang targetBarang;
     int jumlah;
     int prioritas;
     addrPriority leftChild;
     addrPriority rightChild;
 };
+
 
 // PROTOTYPE 1: KATEGORI (MLL)
 void CreateListKategori(addrKategori &head);
