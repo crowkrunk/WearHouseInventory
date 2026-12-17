@@ -186,41 +186,187 @@ addrBarang DeleteBST(addrBarang root, string id) {
     return root;
 }
 
-void CreateOrderList(addrOrder &head) {
-    head = nullptr;
+static int orderCounter = 0; // auto-incrementing timestamp for FIFO tie-breaking
+
+void CreateOrderList(addrOrder &headOrder) {
+    headOrder = nullptr;
+    orderCounter = 0;
 }
 
-addrOrder AlokasiOrder(string idOrder, string namaPemesan, addrBarang targetBarang, int jumlah) {
+addrOrder AlokasiOrder(string idOrder, string namaPemesan, addrBarang targetBarang, int jumlah, int prioritas) {
     addrOrder P = new OrderNode;
     P->idOrder = idOrder;
     P->namaPemesan = namaPemesan;
     P->targetBarang = targetBarang;
     P->jumlah = jumlah;
+    P->prioritas = prioritas;
+    P->status = "pending";
+    P->waktuMasuk = ++orderCounter;
+    P->leftChild = nullptr;
+    P->rightChild = nullptr;
     P->next = nullptr;
     return P;
 }
 
-bool InsertOrder(addrOrder &headOrder, addrKategori headKategori, string idOrder, string namaPemesan, string idBarang, int jumlah) {
+// Insert into the combined structure: maintains BST by (prioritas, waktuMasuk)
+// and also links into the FIFO linked list for linear traversal.
+static void sisipOrder(addrOrder &root, addrOrder baru) {
+    if (root == nullptr) {
+        root = baru;
+        return;
+    }
+    // BST insert: lower prioritas first; if tied, earlier waktuMasuk first
+    if (baru->prioritas < root->prioritas ||
+        (baru->prioritas == root->prioritas && baru->waktuMasuk < root->waktuMasuk)) {
+        sisipOrder(root->leftChild, baru);
+    } else {
+        sisipOrder(root->rightChild, baru);
+    }
+}
+
+bool InsertOrder(addrOrder &headOrder, addrKategori headKategori, string idOrder,
+                 string namaPemesan, string idBarang, int jumlah, int prioritas) {
     addrBarang target = FindBarangGlobal(headKategori, idBarang);
     if (target == nullptr || jumlah <= 0) {
         return false;
     }
-    addrOrder baru = AlokasiOrder(idOrder, namaPemesan, target, jumlah);
-    if (headOrder == nullptr) {
-        headOrder = baru;
-    } else {
-        addrOrder last = headOrder;
-        while (last->next != nullptr) {
-            last = last->next;
-        }
-        last->next = baru;
-    }
+    addrOrder baru = AlokasiOrder(idOrder, namaPemesan, target, jumlah, prioritas);
+    sisipOrder(headOrder, baru);
     return true;
+}
+
+// Remove the minimum-priority node from the BST, and also unlink it from the linked list.
+static void unlinkFromList(addrOrder &head, addrOrder node) {
+    if (head == nullptr) return;
+    if (head == node) {
+        head = head->next;
+        return;
+    }
+    addrOrder prev = head;
+    while (prev->next != nullptr && prev->next != node) {
+        prev = prev->next;
+    }
+    if (prev->next == node) {
+        prev->next = node->next;
+        node->next = nullptr;
+    }
+}
+
+addrOrder DeleteMinPriority(addrOrder &headOrder) {
+    if (headOrder == nullptr) {
+        return nullptr;
+    }
+    // Find min in BST (leftmost node)
+    addrOrder curr = headOrder;
+    addrOrder parent = nullptr;
+    while (curr->leftChild != nullptr) {
+        parent = curr;
+        curr = curr->leftChild;
+    }
+
+    // Remove from BST
+    if (parent == nullptr) {
+        // Root is the min
+        headOrder = headOrder->rightChild;
+    } else {
+        parent->leftChild = curr->rightChild;
+    }
+
+    // Unlink from FIFO linked list
+    unlinkFromList(headOrder, curr);
+
+    curr->leftChild = nullptr;
+    curr->rightChild = nullptr;
+    curr->next = nullptr;
+    return curr;
+}
+
+// Full fulfillment: delete from priority order, deduct stock, and log to history.
+void FulfillNextPriorityOrder(addrOrder &headOrder, addrOrderHistory &history, addrKategori headKategori) {
+    addrOrder P = DeleteMinPriority(headOrder);
+    if (P == nullptr) {
+        cout << "Order & priority queue kosong." << endl;
+        return;
+    }
+
+    cout << "Memproses order " << P->idOrder << " (prioritas " << P->prioritas
+         << ") atas nama " << P->namaPemesan << endl;
+
+    if (P->targetBarang->stok >= P->jumlah) {
+        P->targetBarang->stok -= P->jumlah;
+        cout << "Berhasil! " << P->targetBarang->namaBarang << " berkurang " << P->jumlah
+             << ", sisa stok " << P->targetBarang->stok << endl;
+
+        // Log to OrderHistory
+        InsertHistory(history, P->idOrder, P->namaPemesan,
+                      P->targetBarang->namaBarang, P->jumlah,
+                      P->targetBarang->harga * P->jumlah,
+                      P->prioritas, "fulfilled", orderCounter);
+        P->status = "fulfilled";
+    } else {
+        cout << "Gagal! Stok " << P->targetBarang->namaBarang << " hanya "
+             << P->targetBarang->stok << ", dibutuhkan " << P->jumlah << endl;
+
+        // Log to OrderHistory even on failure
+        InsertHistory(history, P->idOrder, P->namaPemesan,
+                      P->targetBarang->namaBarang, P->jumlah,
+                      P->targetBarang->harga * P->jumlah,
+                      P->prioritas, "cancelled", orderCounter);
+        P->status = "cancelled";
+    }
+
+    delete P;
+}
+
+// Cancel an order by ID: remove from both BST and linked list, log to history.
+void CancelOrder(addrOrder &headOrder, addrOrderHistory &history, string idOrder) {
+    // Search in both BST and linked list
+    addrOrder curr = headOrder;
+    addrOrder prev = nullptr;
+
+    // Search in BST
+    addrOrder bstPrev = nullptr;
+    addrOrder bstCurr = headOrder;
+    while (bstCurr != nullptr && bstCurr->idOrder != idOrder) {
+        bstPrev = bstCurr;
+        if (idOrder < bstCurr->idOrder) {
+            bstCurr = bstCurr->leftChild;
+        } else {
+            bstCurr = bstCurr->rightChild;
+        }
+    }
+
+    if (bstCurr == nullptr) {
+        cout << "Order " << idOrder << " tidak ditemukan." << endl;
+        return;
+    }
+
+    // Remove from BST
+    if (bstPrev == nullptr) {
+        headOrder = headOrder->rightChild;
+    } else {
+        bstPrev->leftChild = bstCurr->rightChild;
+    }
+
+    // Unlink from FIFO list
+    unlinkFromList(headOrder, bstCurr);
+
+    // Log to history
+    InsertHistory(history, bstCurr->idOrder, bstCurr->namaPemesan,
+                  bstCurr->targetBarang->namaBarang, bstCurr->jumlah,
+                  bstCurr->targetBarang->harga * bstCurr->jumlah,
+                  bstCurr->prioritas, "cancelled", orderCounter);
+    bstCurr->status = "cancelled";
+
+    cout << "Order " << idOrder << " dibatalkan dan dicatat dalam history." << endl;
+    delete bstCurr;
 }
 
 static void cetakOrder(addrOrder P, int nomor) {
     cout << nomor << ". " << P->idOrder << " | " << P->namaPemesan << " | "
-         << P->targetBarang->namaBarang << " x" << P->jumlah << endl;
+         << P->targetBarang->namaBarang << " x" << P->jumlah
+         << " | Prioritas: " << P->prioritas
+         << " | Status: " << P->status << endl;
 }
 
 void PrintAllOrders(addrOrder head) {
@@ -256,94 +402,136 @@ int CountOrdersByCustomer(addrOrder head, string namaPemesan) {
     return jumlah;
 }
 
-void CreatePriorityQueue(addrPriority &root) {
-    root = nullptr;
+int GetOrderSize(addrOrder head) {
+    int cnt = 0;
+    for (addrOrder P = head; P != nullptr; P = P->next) {
+        cnt++;
+    }
+    return cnt;
 }
 
-addrPriority AlokasiPriority(string idOrder, string namaPemesan, addrBarang targetBarang, int jumlah, int prioritas) {
-    addrPriority P = new PriorityNode;
+// ========================
+// ORDER HISTORY Operations
+// ========================
+
+void CreateOrderHistory(addrOrderHistory &headHistory) {
+    headHistory = nullptr;
+}
+
+addrOrderHistory AlokasiHistory(string idOrder, string namaPemesan, string namaBarang,
+                                 int jumlah, double totalHarga, int prioritas, string status, int waktuSelesai) {
+    addrOrderHistory P = new OrderHistoryNode;
     P->idOrder = idOrder;
     P->namaPemesan = namaPemesan;
-    P->targetBarang = targetBarang;
+    P->namaBarang = namaBarang;
     P->jumlah = jumlah;
+    P->totalHarga = totalHarga;
     P->prioritas = prioritas;
-    P->leftChild = nullptr;
-    P->rightChild = nullptr;
+    P->status = status;
+    P->waktuSelesai = waktuSelesai;
+    P->prev = nullptr;
+    P->next = nullptr;
     return P;
 }
 
-static void sisipPriority(addrPriority &root, addrPriority baru) {
-    if (root == nullptr) {
-        root = baru;
-    } else if (baru->prioritas < root->prioritas) {
-        sisipPriority(root->leftChild, baru);
+void InsertHistory(addrOrderHistory &headHistory, string idOrder, string namaPemesan,
+                    string namaBarang, int jumlah, double totalHarga, int prioritas, string status, int waktuSelesai) {
+    addrOrderHistory newNode = AlokasiHistory(idOrder, namaPemesan, namaBarang,
+                                               jumlah, totalHarga, prioritas, status, waktuSelesai);
+    if (headHistory == nullptr) {
+        headHistory = newNode;
     } else {
-        sisipPriority(root->rightChild, baru);
+        addrOrderHistory last = headHistory;
+        while (last->next != nullptr) {
+            last = last->next;
+        }
+        last->next = newNode;
+        newNode->prev = last;
     }
 }
 
-bool InsertPriority(addrPriority &rootPriority, addrKategori headKategori, string idOrder, string namaPemesan, string idBarang, int jumlah, int prioritas) {
-    addrBarang target = FindBarangGlobal(headKategori, idBarang);
-    if (target == nullptr || jumlah <= 0) {
-        return false;
+void DeleteHistory(addrOrderHistory &headHistory, string idOrder) {
+    addrOrderHistory curr = headHistory;
+    while (curr != nullptr && curr->idOrder != idOrder) {
+        curr = curr->next;
     }
-    sisipPriority(rootPriority, AlokasiPriority(idOrder, namaPemesan, target, jumlah, prioritas));
-    return true;
-}
-
-addrPriority DeleteMinPriority(addrPriority &root) {
-    if (root == nullptr) {
-        return nullptr;
-    }
-    if (root->leftChild == nullptr) {
-        addrPriority minNode = root;
-        root = root->rightChild;
-        minNode->rightChild = nullptr;
-        return minNode;
-    }
-    return DeleteMinPriority(root->leftChild);
-}
-
-void FulfillNextPriorityOrder(addrPriority &rootPriority) {
-    addrPriority P = DeleteMinPriority(rootPriority);
-    if (P == nullptr) {
-        cout << "Priority queue kosong." << endl;
+    if (curr == nullptr) {
+        cout << "History order " << idOrder << " tidak ditemukan." << endl;
         return;
     }
-    cout << "Memproses order " << P->idOrder << " (prioritas " << P->prioritas << ") atas nama "
-         << P->namaPemesan << endl;
-    if (P->targetBarang->stok >= P->jumlah) {
-        P->targetBarang->stok -= P->jumlah;
-        cout << "Berhasil! " << P->targetBarang->namaBarang << " berkurang " << P->jumlah
-             << ", sisa stok " << P->targetBarang->stok << endl;
+    if (curr->prev != nullptr) {
+        curr->prev->next = curr->next;
     } else {
-        cout << "Gagal! Stok " << P->targetBarang->namaBarang << " hanya " << P->targetBarang->stok
-             << ", dibutuhkan " << P->jumlah << endl;
+        headHistory = curr->next;
     }
-    delete P;
+    if (curr->next != nullptr) {
+        curr->next->prev = curr->prev;
+    }
+    cout << "History order " << idOrder << " berhasil dihapus." << endl;
+    delete curr;
 }
 
-static void cetakPriority(addrPriority root, int &nomor) {
-    if (root != nullptr) {
-        cetakPriority(root->leftChild, nomor);
-        cout << nomor++ << ". [P" << root->prioritas << "] " << root->idOrder << " | "
-             << root->namaPemesan << " | " << root->targetBarang->namaBarang << " x" << root->jumlah << endl;
-        cetakPriority(root->rightChild, nomor);
-    }
-}
-
-void PrintPriorityQueue(addrPriority root) {
-    if (root == nullptr) {
-        cout << "Priority queue kosong." << endl;
+void PrintHistory(addrOrderHistory headHistory) {
+    if (headHistory == nullptr) {
+        cout << "Belum ada riwayat order." << endl;
         return;
     }
+
     int nomor = 1;
-    cetakPriority(root, nomor);
+    addrOrderHistory curr = headHistory;
+    cout << "=== Riwayat Order ===" << endl;
+    while (curr != nullptr) {
+        cout << nomor << ". " << curr->idOrder << " | " << curr->namaPemesan << " | "
+             << curr->namaBarang << " x" << curr->jumlah << " | Rp" << curr->totalHarga
+             << " | Prioritas: " << curr->prioritas
+             << " | Status: " << curr->status
+             << " | Selesai: #" << curr->waktuSelesai << endl;
+        curr = curr->next;
+        nomor++;
+    }
 }
 
-int GetPrioritySize(addrPriority root) {
-    if (root == nullptr) {
-        return 0;
+void PrintHistoryByCustomer(addrOrderHistory headHistory, string namaPemesan) {
+    int nomor = 1;
+    addrOrderHistory curr = headHistory;
+    bool found = false;
+    cout << "=== Riwayat Order: " << namaPemesan << " ===" << endl;
+    while (curr != nullptr) {
+        if (curr->namaPemesan == namaPemesan) {
+            cout << nomor << ". " << curr->idOrder << " | " << curr->namaBarang
+                 << " x" << curr->jumlah << " | Rp" << curr->totalHarga
+                 << " | Prioritas: " << curr->prioritas
+                 << " | Status: " << curr->status << endl;
+            found = true;
+            nomor++;
+        }
+        curr = curr->next;
     }
-    return 1 + GetPrioritySize(root->leftChild) + GetPrioritySize(root->rightChild);
+    if (!found) {
+        cout << "Tidak ada riwayat order atas nama " << namaPemesan << "." << endl;
+    }
+}
+
+int CountFulfilledByCustomer(addrOrderHistory headHistory, string namaPemesan) {
+    int jumlah = 0;
+    addrOrderHistory curr = headHistory;
+    while (curr != nullptr) {
+        if (curr->namaPemesan == namaPemesan && curr->status == "fulfilled") {
+            jumlah++;
+        }
+        curr = curr->next;
+    }
+    return jumlah;
+}
+
+int CountCancelledByCustomer(addrOrderHistory headHistory, string namaPemesan) {
+    int jumlah = 0;
+    addrOrderHistory curr = headHistory;
+    while (curr != nullptr) {
+        if (curr->namaPemesan == namaPemesan && curr->status == "cancelled") {
+            jumlah++;
+        }
+        curr = curr->next;
+    }
+    return jumlah;
 }
